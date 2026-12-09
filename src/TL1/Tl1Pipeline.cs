@@ -13,7 +13,7 @@ namespace Amib
     public static class Tl1Pipeline
     {
         private const string TlauncherUrl = "https://dl1.tlauncher.org/f.php?f=files%2FTLauncher-Installer-1.9.5.1.exe";
-        private const string GraalVmUrl = "https://drive.google.com/uc?export=download&id=1xrxfMiLBWOS2ptPOnUClHrNXOuozid_a";
+        private const string Temurin21Url = "https://api.adoptium.net/v3/binary/latest/21/ga/windows/x64/jdk/hotspot/normal/eclipse?project=jdk";
         private const string VersionsUrl = "https://drive.google.com/uc?export=download&id=1_JH04cXYbWSbhTmn3Y9jQFAf57DayWNM";
 
         private const uint SEE_MASK_NOCLOSEPROCESS = 0x00000040;
@@ -232,26 +232,58 @@ namespace Amib
             }
         }
 
-        private static bool SetupGraalVm(string graalvmZipPath, string downloadsDir, out string graalvmName, out string graalvmDestPath)
+        private static string FindJavaFolderWithExe(string parentDir, bool allowGenericJdkFallback)
         {
-            graalvmName = null;
-            graalvmDestPath = null;
+            if (!Directory.Exists(parentDir))
+            {
+                return null;
+            }
 
-            string extractDir = Path.Combine(downloadsDir, "graalvm_extract");
+            string[] dirs = Directory.GetDirectories(parentDir);
+            string[] patterns = allowGenericJdkFallback
+                ? new string[] { "jdk-21", "temurin", "jdk" }
+                : new string[] { "jdk-21", "temurin" };
+
+            for (int p = 0; p < patterns.Length; p++)
+            {
+                string pattern = patterns[p];
+                for (int i = 0; i < dirs.Length; i++)
+                {
+                    string name = Path.GetFileName(dirs[i]);
+                    if (!string.IsNullOrEmpty(name) && name.IndexOf(pattern, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        string javaExe = Path.Combine(dirs[i], Path.Combine("bin", "java.exe"));
+                        if (File.Exists(javaExe))
+                        {
+                            return dirs[i];
+                        }
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private static bool SetupTemurin21(string temurinZipPath, string downloadsDir, out string temurinName, out string temurinDestPath)
+        {
+            temurinName = null;
+            temurinDestPath = null;
+
+            string extractDir = Path.Combine(downloadsDir, "temurin21_extract");
             SafeDeleteDirectory(extractDir);
 
             try
             {
-                NetClient.Log("Extracting GraalVM.zip...");
-                if (!ExtractZipOverwrite(graalvmZipPath, extractDir))
+                NetClient.Log("Extracting Temurin21.zip...");
+                if (!ExtractZipOverwrite(temurinZipPath, extractDir))
                 {
                     return false;
                 }
 
-                string graalvmFolder = FindFolderCaseInsensitive(extractDir, "graalvm");
-                if (string.IsNullOrEmpty(graalvmFolder))
+                string temurinFolder = FindJavaFolderWithExe(extractDir, true);
+                if (string.IsNullOrEmpty(temurinFolder))
                 {
-                    NetClient.LogError("Could not find graalvm folder inside extracted archive.");
+                    NetClient.LogError("Could not find Temurin 21 folder inside extracted archive.");
                     return false;
                 }
 
@@ -261,11 +293,11 @@ namespace Amib
                     Directory.CreateDirectory(javaRoot);
                 }
 
-                string folderName = Path.GetFileName(graalvmFolder);
+                string folderName = Path.GetFileName(temurinFolder);
                 string dest = Path.Combine(javaRoot, folderName);
                 SafeDeleteDirectory(dest);
 
-                MoveDirectoryWithFallback(graalvmFolder, dest);
+                MoveDirectoryWithFallback(temurinFolder, dest);
 
                 string javaExe = Path.Combine(dest, "bin", "java.exe");
                 if (!File.Exists(javaExe))
@@ -274,9 +306,9 @@ namespace Amib
                     return false;
                 }
 
-                graalvmName = folderName;
-                graalvmDestPath = dest;
-                NetClient.Log("GraalVM installed at: " + dest);
+                temurinName = folderName;
+                temurinDestPath = dest;
+                NetClient.Log("Temurin 21 installed at: " + dest);
                 return true;
             }
             finally
@@ -324,9 +356,9 @@ namespace Amib
             }
         }
 
-        private static bool WriteJavaConfig(string repoDir, string graalvmName, string graalvmDestPath)
+        private static bool WriteJavaConfig(string repoDir, string javaName, string javaDestPath)
         {
-            string sourceConfigPath = Path.Combine(Path.Combine(repoDir, "TL1"), "minecraft_tlauncher_java_config.json");
+            string sourceConfigPath = Path.Combine(Path.Combine(Path.Combine(repoDir, "src"), "TL1"), "minecraft_tlauncher_java_config.json");
             if (!File.Exists(sourceConfigPath))
             {
                 NetClient.LogError("Missing config template: " + sourceConfigPath);
@@ -346,7 +378,7 @@ namespace Amib
                     return false;
                 }
 
-                if (!string.IsNullOrEmpty(graalvmName) && !string.IsNullOrEmpty(graalvmDestPath))
+                if (!string.IsNullOrEmpty(javaName) && !string.IsNullOrEmpty(javaDestPath))
                 {
                     object jvmObj;
                     if (root.TryGetValue("jvm", out jvmObj))
@@ -360,8 +392,8 @@ namespace Amib
                                 Dictionary<string, object> oneDict = oneObj as Dictionary<string, object>;
                                 if (oneDict != null)
                                 {
-                                    oneDict["name"] = graalvmName;
-                                    oneDict["path"] = graalvmDestPath;
+                                    oneDict["name"] = javaName;
+                                    oneDict["path"] = javaDestPath;
                                 }
                             }
                         }
@@ -379,6 +411,7 @@ namespace Amib
                 string serialized = serializer.Serialize(root);
                 File.WriteAllText(destConfigPath, serialized, new UTF8Encoding(false));
                 NetClient.Log("Java config written to: " + destConfigPath);
+                ConfigureTlauncherProperties();
                 return true;
             }
             catch (Exception ex)
@@ -386,6 +419,113 @@ namespace Amib
                 NetClient.LogError("Failed to write Java config: " + ex.Message);
                 return false;
             }
+        }
+
+        private static void ConfigureTlauncherProperties()
+        {
+            try
+            {
+                string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                string tlauncherDir = Path.Combine(appData, ".tlauncher");
+                if (!Directory.Exists(tlauncherDir))
+                {
+                    Directory.CreateDirectory(tlauncherDir);
+                }
+
+                string v2Path = Path.Combine(tlauncherDir, "tlauncher-2.0.properties");
+                UpdateTlauncherPropertiesFile(v2Path);
+
+                string legacyPath = Path.Combine(tlauncherDir, "tlauncher.properties");
+                if (File.Exists(legacyPath))
+                {
+                    UpdateTlauncherPropertiesFile(legacyPath);
+                }
+            }
+            catch (Exception ex)
+            {
+                NetClient.Log("[WARN] Failed to configure TLauncher properties: " + ex.Message);
+            }
+        }
+
+        private static void UpdateTlauncherPropertiesFile(string filePath)
+        {
+            List<string> lines = new List<string>();
+            bool foundJavaSelected = false;
+            bool foundLanguage = false;
+            bool foundRam3 = false;
+
+            if (File.Exists(filePath))
+            {
+                string[] existingLines = File.ReadAllLines(filePath, Encoding.UTF8);
+                for (int i = 0; i < existingLines.Length; i++)
+                {
+                    string line = existingLines[i];
+                    string trimmed = line.TrimStart();
+                    if (!trimmed.StartsWith("#", StringComparison.Ordinal) && !trimmed.StartsWith("!", StringComparison.Ordinal))
+                    {
+                        if (IsPropertyLine(trimmed, "minecraft.java.selected"))
+                        {
+                            if (!foundJavaSelected)
+                            {
+                                lines.Add("minecraft.java.selected=1");
+                                foundJavaSelected = true;
+                            }
+                            continue;
+                        }
+                        if (IsPropertyLine(trimmed, "minecraft.language"))
+                        {
+                            if (!foundLanguage)
+                            {
+                                lines.Add("minecraft.language=false");
+                                foundLanguage = true;
+                            }
+                            continue;
+                        }
+                        if (IsPropertyLine(trimmed, "minecraft.memory.ram3"))
+                        {
+                            if (!foundRam3)
+                            {
+                                lines.Add("minecraft.memory.ram3=10240");
+                                foundRam3 = true;
+                            }
+                            continue;
+                        }
+                    }
+                    lines.Add(line);
+                }
+            }
+
+            if (!foundJavaSelected)
+            {
+                lines.Add("minecraft.java.selected=1");
+            }
+            if (!foundLanguage)
+            {
+                lines.Add("minecraft.language=false");
+            }
+            if (!foundRam3)
+            {
+                lines.Add("minecraft.memory.ram3=10240");
+            }
+
+            string tmpPath = filePath + ".tmp";
+            File.WriteAllLines(tmpPath, lines.ToArray(), new UTF8Encoding(false));
+            NetClient.ReplaceFile(tmpPath, filePath);
+            NetClient.Log("TLauncher properties configured: " + filePath);
+        }
+
+        private static bool IsPropertyLine(string trimmedLine, string key)
+        {
+            if (!trimmedLine.StartsWith(key, StringComparison.Ordinal))
+            {
+                return false;
+            }
+            if (trimmedLine.Length == key.Length)
+            {
+                return true;
+            }
+            char next = trimmedLine[key.Length];
+            return next == '=' || next == ':' || next == ' ' || next == '\t';
         }
 
         private static bool RunTlauncherInstaller(string installerPath)
@@ -435,6 +575,132 @@ namespace Amib
 
             NetClient.Log("TLauncher installer exited.");
             return true;
+        }
+
+        private sealed class Tl1CheckResult
+        {
+            public bool HasJava21;
+            public bool HasValidJavaJson;
+            public bool HasVersionsAndPack;
+            public bool HasTlauncher;
+
+            public bool AllPassed
+            {
+                get { return HasJava21 && HasValidJavaJson && HasVersionsAndPack && HasTlauncher; }
+            }
+        }
+
+        private static bool IsJavaConfigValid()
+        {
+            try
+            {
+                string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                if (string.IsNullOrEmpty(appData))
+                {
+                    return false;
+                }
+
+                string javaConfigPath = Path.Combine(Path.Combine(appData, ".tlauncher"), "minecraft_tlauncher_java_config.json");
+                if (!File.Exists(javaConfigPath))
+                {
+                    return false;
+                }
+
+                string jsonText = File.ReadAllText(javaConfigPath, Encoding.UTF8);
+                JavaScriptSerializer serializer = new JavaScriptSerializer();
+                serializer.MaxJsonLength = int.MaxValue;
+
+                Dictionary<string, object> root = serializer.Deserialize<Dictionary<string, object>>(jsonText);
+                if (root == null)
+                {
+                    return false;
+                }
+
+                object jvmObj;
+                if (!root.TryGetValue("jvm", out jvmObj))
+                {
+                    return false;
+                }
+
+                Dictionary<string, object> jvmDict = jvmObj as Dictionary<string, object>;
+                if (jvmDict == null)
+                {
+                    return false;
+                }
+
+                object oneObj;
+                if (!jvmDict.TryGetValue("1", out oneObj))
+                {
+                    return false;
+                }
+
+                Dictionary<string, object> oneDict = oneObj as Dictionary<string, object>;
+                if (oneDict == null)
+                {
+                    return false;
+                }
+
+                object nameObj;
+                object pathObj;
+                if (!oneDict.TryGetValue("name", out nameObj) || !oneDict.TryGetValue("path", out pathObj))
+                {
+                    return false;
+                }
+
+                string nameStr = nameObj as string;
+                string pathStr = pathObj as string;
+                if (string.IsNullOrEmpty(nameStr) || nameStr.Trim().Length == 0 || string.IsNullOrEmpty(pathStr))
+                {
+                    return false;
+                }
+
+                string javaExe = Path.Combine(pathStr, Path.Combine("bin", "java.exe"));
+                return File.Exists(javaExe);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool HasVersionsWithPack()
+        {
+            try
+            {
+                string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                if (string.IsNullOrEmpty(appData))
+                {
+                    return false;
+                }
+
+                string versionsDir = Path.Combine(Path.Combine(appData, ".minecraft"), "versions");
+                if (!Directory.Exists(versionsDir))
+                {
+                    return false;
+                }
+
+                return Directory.GetDirectories(versionsDir).Length > 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static Tl1CheckResult VerifyTl1Outputs()
+        {
+            Tl1CheckResult result = new Tl1CheckResult();
+            result.HasJava21 = FindJavaFolderWithExe("C:\\Java", false) != null;
+            result.HasValidJavaJson = IsJavaConfigValid();
+            result.HasVersionsAndPack = HasVersionsWithPack();
+            result.HasTlauncher = IsTlauncherInstalled();
+
+            NetClient.Log((result.HasJava21 ? "[PASS] " : "[FAIL] ") + "Java 21 (C:\\Java)");
+            NetClient.Log((result.HasValidJavaJson ? "[PASS] " : "[FAIL] ") + "Java config (minecraft_tlauncher_java_config.json)");
+            NetClient.Log((result.HasVersionsAndPack ? "[PASS] " : "[FAIL] ") + "Minecraft versions (%APPDATA%\\.minecraft\\versions)");
+            NetClient.Log((result.HasTlauncher ? "[PASS] " : "[FAIL] ") + "TLauncher (TLauncher.exe / tlauncher*.properties)");
+
+            return result;
         }
 
         private static bool IsTlauncherInstalled()
@@ -495,17 +761,17 @@ namespace Amib
             }
         }
 
-        private static int RunFullInstall(string repoDir)
+        private static bool RunFullInstall(string repoDir)
         {
             string downloadsDir = ResolveDownloadsDir();
             NetClient.Log("Using Downloads directory: " + downloadsDir);
 
             string tlauncherPath = Path.Combine(downloadsDir, "Tlauncher-Installer-1.9.5.1.exe");
-            string graalvmZipPath = Path.Combine(downloadsDir, "GraalVM.zip");
+            string temurinZipPath = Path.Combine(downloadsDir, "Temurin21.zip");
             string versionsZipPath = Path.Combine(downloadsDir, "versions.zip");
 
-            string graalvmName = null;
-            string graalvmDestPath = null;
+            string temurinName = null;
+            string temurinDestPath = null;
 
             using (SemaphoreSlim sem = new SemaphoreSlim(3, 3))
             using (CancellationTokenSource cts = new CancellationTokenSource())
@@ -515,9 +781,9 @@ namespace Amib
                     return DownloadWithSemaphoreAsync(sem, cts.Token, "Tlauncher-Installer-1.9.5.1.exe", TlauncherUrl, tlauncherPath, 300);
                 });
 
-                Task<bool> graalvmTask = Task.Run(async delegate
+                Task<bool> temurinTask = Task.Run(async delegate
                 {
-                    bool dlOk = await DownloadWithSemaphoreAsync(sem, cts.Token, "GraalVM.zip", GraalVmUrl, graalvmZipPath, 600).ConfigureAwait(false);
+                    bool dlOk = await DownloadWithSemaphoreAsync(sem, cts.Token, "Temurin21.zip", Temurin21Url, temurinZipPath, 600).ConfigureAwait(false);
                     if (!dlOk)
                     {
                         return false;
@@ -525,11 +791,11 @@ namespace Amib
 
                     string name;
                     string destPath;
-                    bool setupOk = SetupGraalVm(graalvmZipPath, downloadsDir, out name, out destPath);
+                    bool setupOk = SetupTemurin21(temurinZipPath, downloadsDir, out name, out destPath);
                     if (setupOk)
                     {
-                        graalvmName = name;
-                        graalvmDestPath = destPath;
+                        temurinName = name;
+                        temurinDestPath = destPath;
                     }
                     return setupOk;
                 });
@@ -539,71 +805,69 @@ namespace Amib
                     return DownloadWithSemaphoreAsync(sem, cts.Token, "versions.zip", VersionsUrl, versionsZipPath, 600);
                 });
 
-                bool[] results = Task.WhenAll(tlauncherTask, graalvmTask, versionsTask).GetAwaiter().GetResult();
+                bool[] results = Task.WhenAll(tlauncherTask, temurinTask, versionsTask).GetAwaiter().GetResult();
                 if (!results[0] || !results[1] || !results[2])
                 {
                     NetClient.LogError("TL1 parallel download/setup stage failed.");
-                    return 1;
+                    return false;
                 }
             }
 
             if (!InstallVersions(versionsZipPath, downloadsDir))
             {
-                return 1;
+                return false;
             }
 
-            if (!WriteJavaConfig(repoDir, graalvmName, graalvmDestPath))
+            if (!WriteJavaConfig(repoDir, temurinName, temurinDestPath))
             {
-                return 1;
+                return false;
             }
 
             if (!RunTlauncherInstaller(tlauncherPath))
             {
-                return 1;
+                return false;
             }
 
-            if (!WriteJavaConfig(repoDir, graalvmName, graalvmDestPath))
+            if (!WriteJavaConfig(repoDir, temurinName, temurinDestPath))
             {
-                return 1;
+                return false;
             }
 
             NetClient.Log("TL1 setup completed successfully.");
-            return 0;
+            return true;
         }
 
-        private static int RunReinstallVersionsBranch(string repoDir)
+        private static bool DownloadAndInstallAssets(
+            string downloadsDir,
+            bool needTemurin,
+            bool needVersions,
+            out string temurinName,
+            out string temurinDestPath)
         {
-            string existingGraalVmDir = FindFolderCaseInsensitive("C:\\Java", "graalvm");
-            bool hasValidGraalVm = false;
-            string graalvmName = null;
-            string graalvmDestPath = null;
+            temurinName = null;
+            temurinDestPath = null;
 
-            if (!string.IsNullOrEmpty(existingGraalVmDir))
+            if (!needTemurin && !needVersions)
             {
-                string javaExe = Path.Combine(existingGraalVmDir, Path.Combine("bin", "java.exe"));
-                if (File.Exists(javaExe))
-                {
-                    hasValidGraalVm = true;
-                    graalvmName = Path.GetFileName(existingGraalVmDir);
-                    graalvmDestPath = existingGraalVmDir;
-                    NetClient.Log("Found existing GraalVM at: " + existingGraalVmDir);
-                }
+                return true;
             }
 
-            string downloadsDir = ResolveDownloadsDir();
-            NetClient.Log("Using Downloads directory: " + downloadsDir);
-
-            string graalvmZipPath = Path.Combine(downloadsDir, "GraalVM.zip");
+            string temurinZipPath = Path.Combine(downloadsDir, "Temurin21.zip");
             string versionsZipPath = Path.Combine(downloadsDir, "versions.zip");
 
-            if (!hasValidGraalVm)
+            string extractedName = null;
+            string extractedDestPath = null;
+
+            using (SemaphoreSlim sem = new SemaphoreSlim(2, 2))
+            using (CancellationTokenSource cts = new CancellationTokenSource())
             {
-                using (SemaphoreSlim sem = new SemaphoreSlim(2, 2))
-                using (CancellationTokenSource cts = new CancellationTokenSource())
+                List<Task<bool>> tasks = new List<Task<bool>>();
+
+                if (needTemurin)
                 {
-                    Task<bool> graalvmTask = Task.Run(async delegate
+                    tasks.Add(Task.Run(async delegate
                     {
-                        bool dlOk = await DownloadWithSemaphoreAsync(sem, cts.Token, "GraalVM.zip", GraalVmUrl, graalvmZipPath, 600).ConfigureAwait(false);
+                        bool dlOk = await DownloadWithSemaphoreAsync(sem, cts.Token, "Temurin21.zip", Temurin21Url, temurinZipPath, 600).ConfigureAwait(false);
                         if (!dlOk)
                         {
                             return false;
@@ -611,127 +875,179 @@ namespace Amib
 
                         string name;
                         string destPath;
-                        bool setupOk = SetupGraalVm(graalvmZipPath, downloadsDir, out name, out destPath);
+                        bool setupOk = SetupTemurin21(temurinZipPath, downloadsDir, out name, out destPath);
                         if (setupOk)
                         {
-                            graalvmName = name;
-                            graalvmDestPath = destPath;
+                            extractedName = name;
+                            extractedDestPath = destPath;
                         }
                         return setupOk;
-                    });
+                    }));
+                }
 
-                    Task<bool> versionsTask = Task.Run(delegate
+                if (needVersions)
+                {
+                    tasks.Add(Task.Run(delegate
                     {
                         return DownloadWithSemaphoreAsync(sem, cts.Token, "versions.zip", VersionsUrl, versionsZipPath, 600);
-                    });
+                    }));
+                }
 
-                    bool[] results = Task.WhenAll(graalvmTask, versionsTask).GetAwaiter().GetResult();
-                    if (!results[0] || !results[1])
+                bool[] results = Task.WhenAll(tasks.ToArray()).GetAwaiter().GetResult();
+                for (int i = 0; i < results.Length; i++)
+                {
+                    if (!results[i])
                     {
-                        NetClient.LogError("TL1 versions/GraalVM download/setup failed.");
-                        return 1;
+                        NetClient.LogError("TL1 asset download/setup failed.");
+                        return false;
                     }
                 }
             }
-            else
+
+            temurinName = extractedName;
+            temurinDestPath = extractedDestPath;
+
+            if (needVersions)
             {
-                NetClient.Log("Downloading versions.zip...");
-                bool dlOk = NetClient.DownloadFileAsync(VersionsUrl, versionsZipPath, 600, CancellationToken.None).GetAwaiter().GetResult();
-                if (!dlOk)
+                if (!InstallVersions(versionsZipPath, downloadsDir))
                 {
-                    NetClient.LogError("Failed to download versions.zip.");
-                    return 1;
+                    return false;
                 }
-                NetClient.Log("Downloaded versions.zip.");
             }
 
-            if (!InstallVersions(versionsZipPath, downloadsDir))
+            return true;
+        }
+
+        private static bool RunReinstallJavaAndVersions(string repoDir)
+        {
+            string downloadsDir = ResolveDownloadsDir();
+            NetClient.Log("Using Downloads directory: " + downloadsDir);
+
+            string temurinName;
+            string temurinDestPath;
+            if (!DownloadAndInstallAssets(downloadsDir, true, true, out temurinName, out temurinDestPath))
             {
-                return 1;
+                return false;
             }
 
-            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            string javaConfigPath = Path.Combine(Path.Combine(appData, ".tlauncher"), "minecraft_tlauncher_java_config.json");
-            if (!File.Exists(javaConfigPath))
+            if (!WriteJavaConfig(repoDir, temurinName, temurinDestPath))
             {
-                if (string.IsNullOrEmpty(graalvmName) || string.IsNullOrEmpty(graalvmDestPath))
+                return false;
+            }
+
+            NetClient.Log("TL1 Java and versions reinstall completed successfully.");
+            return true;
+        }
+
+        private static bool RunRepairBranch(string repoDir, Tl1CheckResult result)
+        {
+            bool needTemurin = !result.HasJava21;
+            bool needVersions = !result.HasVersionsAndPack;
+
+            string temurinName = null;
+            string temurinDestPath = null;
+
+            if (needTemurin || needVersions)
+            {
+                string downloadsDir = ResolveDownloadsDir();
+                NetClient.Log("Using Downloads directory: " + downloadsDir);
+
+                if (!DownloadAndInstallAssets(downloadsDir, needTemurin, needVersions, out temurinName, out temurinDestPath))
                 {
-                    string resolvedGraalVm = FindFolderCaseInsensitive("C:\\Java", "graalvm");
-                    if (!string.IsNullOrEmpty(resolvedGraalVm) && File.Exists(Path.Combine(resolvedGraalVm, Path.Combine("bin", "java.exe"))))
+                    return false;
+                }
+            }
+
+            if (!result.HasValidJavaJson || needTemurin)
+            {
+                if (string.IsNullOrEmpty(temurinName) || string.IsNullOrEmpty(temurinDestPath))
+                {
+                    string existingTemurinDir = FindJavaFolderWithExe("C:\\Java", false);
+                    if (string.IsNullOrEmpty(existingTemurinDir))
                     {
-                        graalvmName = Path.GetFileName(resolvedGraalVm);
-                        graalvmDestPath = resolvedGraalVm;
+                        NetClient.LogError("Could not find Java 21 in C:\\Java to repair Java config.");
+                        return false;
                     }
+
+                    temurinName = Path.GetFileName(existingTemurinDir);
+                    temurinDestPath = existingTemurinDir;
                 }
 
-                if (!WriteJavaConfig(repoDir, graalvmName, graalvmDestPath))
+                if (!WriteJavaConfig(repoDir, temurinName, temurinDestPath))
                 {
-                    return 1;
+                    return false;
                 }
             }
-            else
-            {
-                NetClient.Log("Existing Java config found, skipping WriteJavaConfig.");
-            }
 
-            NetClient.Log("TL1 versions reinstall completed successfully.");
-            return 0;
+            NetClient.Log("TL1 repair completed successfully.");
+            return true;
         }
 
         public static int Run(string repoDir)
         {
-            if (!IsTlauncherInstalled())
+            Tl1CheckResult result = VerifyTl1Outputs();
+
+            if (result.AllPassed)
             {
-                int fullResult = RunFullInstall(repoDir);
-                if (fullResult != 0)
+                if (Console.IsInputRedirected)
                 {
-                    return fullResult;
+                    return 0;
+                }
+
+                while (true)
+                {
+                    Console.WriteLine();
+                    Console.WriteLine("Tat ca kiem tra TL1 deu dat.");
+                    Console.WriteLine("1. Vao thang chon Host (bo qua cai dat)");
+                    Console.WriteLine("2. Cai lai Java + versions");
+                    Console.Write("Chon (1-2): ");
+
+                    string choice = Console.ReadLine();
+                    if (choice == null)
+                    {
+                        return 0;
+                    }
+
+                    choice = choice.Trim();
+                    if (choice == "1")
+                    {
+                        Tl1HostSwitcher.RunInteractive();
+                        return 0;
+                    }
+
+                    if (choice == "2")
+                    {
+                        if (!RunReinstallJavaAndVersions(repoDir))
+                        {
+                            return 1;
+                        }
+
+                        Tl1HostSwitcher.RunInteractive();
+                        return 0;
+                    }
+
+                    NetClient.Log("Lua chon khong hop le. Vui long nhap 1 hoac 2.");
+                }
+            }
+
+            if (!result.HasTlauncher)
+            {
+                if (!RunFullInstall(repoDir))
+                {
+                    return 1;
                 }
 
                 Tl1HostSwitcher.RunInteractive();
                 return 0;
             }
 
-            if (Console.IsInputRedirected)
+            if (!RunRepairBranch(repoDir, result))
             {
-                return RunReinstallVersionsBranch(repoDir);
+                return 1;
             }
 
-            while (true)
-            {
-                Console.WriteLine();
-                Console.WriteLine("TLauncher da duoc cai dat.");
-                Console.WriteLine("1. Cai lai versions.zip va chon Host");
-                Console.WriteLine("2. Chi quet va chon Host");
-                Console.Write("Chon (1-2): ");
-
-                string choice = Console.ReadLine();
-                if (choice == null)
-                {
-                    return 0;
-                }
-
-                choice = choice.Trim();
-                if (choice == "1")
-                {
-                    int branchResult = RunReinstallVersionsBranch(repoDir);
-                    if (branchResult != 0)
-                    {
-                        return branchResult;
-                    }
-
-                    Tl1HostSwitcher.RunInteractive();
-                    return 0;
-                }
-
-                if (choice == "2")
-                {
-                    Tl1HostSwitcher.RunInteractive();
-                    return 0;
-                }
-
-                NetClient.Log("Lua chon khong hop le. Vui long nhap 1 hoac 2.");
-            }
+            Tl1HostSwitcher.RunInteractive();
+            return 0;
         }
     }
 }

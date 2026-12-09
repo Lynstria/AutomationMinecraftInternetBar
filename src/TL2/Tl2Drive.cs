@@ -18,6 +18,16 @@ namespace Amib
         private const string OAuthTokenUrl = "https://oauth2.googleapis.com/token";
         private const int ChunkSizeBytes = 8 * 1024 * 1024;
         private const int MaxChunkRetries = 3;
+        private static readonly string[] ExcludedDirNames = new string[]
+        {
+            "simplebackups",
+            "particular_cache",
+            "logs",
+            "crash-reports",
+            ".physics_mod_cache",
+            "dynamic-resource-pack-cache",
+            "dynamic-data-pack-cache"
+        };
 
         private sealed class RevisionItem
         {
@@ -163,12 +173,19 @@ namespace Amib
                     File.Delete(zipPath);
                 }
 
-                NetClient.Log(string.Format("Dang nen {0} -> {1} (NoCompression)...", versionsDir, zipPath));
-                CreateVersionsZip(versionsDir, minecraftDir, zipPath);
+                NetClient.Log(string.Format("Dang nen {0} -> {1} (Optimal)...", versionsDir, zipPath));
+                int archivedCount = CreateVersionsZip(versionsDir, minecraftDir, zipPath);
+
+                if (archivedCount <= 0)
+                {
+                    NetClient.LogError("Khong co file nao duoc nen sau khi loc. Huy upload.");
+                    return 1;
+                }
 
                 FileInfo zipInfo = new FileInfo(zipPath);
                 long totalBytes = zipInfo.Length;
-                NetClient.Log(string.Format("Nen xong: {0} ({1} bytes)", zipPath, totalBytes));
+                double totalMb = (double)totalBytes / (1024.0 * 1024.0);
+                NetClient.Log(string.Format(CultureInfo.InvariantCulture, "Nen xong: {0} ({1} files, {2:F2} MB)", zipPath, archivedCount, totalMb));
 
                 if (totalBytes <= 0)
                 {
@@ -217,10 +234,62 @@ namespace Amib
             }
         }
 
-        private static void CreateVersionsZip(string versionsDir, string minecraftDir, string zipPath)
+        private static bool ShouldExcludeFromArchive(string versionsDir, string filePath)
+        {
+            if (string.IsNullOrEmpty(versionsDir) || string.IsNullOrEmpty(filePath))
+            {
+                return false;
+            }
+
+            string normalizedVersionsDir = versionsDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (!filePath.StartsWith(normalizedVersionsDir, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string relativePath = filePath.Substring(normalizedVersionsDir.Length);
+            string[] segments = relativePath.Split(new char[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length == 0)
+            {
+                return false;
+            }
+
+            // Inspect directory segments relative to each pack root (versions\<PackName>\...)
+            for (int i = 1; i < segments.Length - 1; i++)
+            {
+                string dirName = segments[i];
+                if (dirName.StartsWith("XaeroWaypoints_BACKUP", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+                for (int j = 0; j < ExcludedDirNames.Length; j++)
+                {
+                    if (string.Equals(dirName, ExcludedDirNames[j], StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            string fileName = segments[segments.Length - 1];
+            if (string.Equals(fileName, "command_history.txt", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (segments.Length == 2 && fileName.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        private static int CreateVersionsZip(string versionsDir, string minecraftDir, string zipPath)
         {
             string baseDir = minecraftDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
             string[] allFiles = Directory.GetFiles(versionsDir, "*", SearchOption.AllDirectories);
+            int archivedCount = 0;
 
             using (FileStream fs = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None))
             using (ZipArchive archive = new ZipArchive(fs, ZipArchiveMode.Create, false))
@@ -229,6 +298,11 @@ namespace Amib
                 for (int i = 0; i < allFiles.Length; i++)
                 {
                     string filePath = allFiles[i];
+                    if (ShouldExcludeFromArchive(versionsDir, filePath))
+                    {
+                        continue;
+                    }
+
                     string entryName;
                     if (filePath.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase))
                     {
@@ -240,7 +314,7 @@ namespace Amib
                     }
                     entryName = entryName.Replace('\\', '/');
 
-                    ZipArchiveEntry entry = archive.CreateEntry(entryName, CompressionLevel.NoCompression);
+                    ZipArchiveEntry entry = archive.CreateEntry(entryName, CompressionLevel.Optimal);
                     using (FileStream src = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                     using (Stream dst = entry.Open())
                     {
@@ -250,8 +324,11 @@ namespace Amib
                             dst.Write(copyBuf, 0, read);
                         }
                     }
+                    archivedCount++;
                 }
             }
+
+            return archivedCount;
         }
 
         private static Uri InitiateResumableUpload(string accessToken, long totalBytes)

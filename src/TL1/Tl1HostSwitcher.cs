@@ -6,6 +6,7 @@ namespace Amib
     using System.Globalization;
     using System.IO;
     using System.IO.Compression;
+    using System.Security.Cryptography;
     using System.Text;
     using System.Web.Script.Serialization;
 
@@ -80,6 +81,19 @@ namespace Amib
                 }
                 Tags.Add(tag);
             }
+
+            public bool RemoveTag(string name)
+            {
+                for (int i = 0; i < Tags.Count; i++)
+                {
+                    if (string.Equals(Tags[i].Name, name, StringComparison.Ordinal))
+                    {
+                        Tags.RemoveAt(i);
+                        return true;
+                    }
+                }
+                return false;
+            }
         }
 
         private sealed class WorldEntry
@@ -94,6 +108,13 @@ namespace Amib
             public string Uuid;
             public string Name;
             public bool IsCurrentHost;
+        }
+
+        private sealed class TlauncherAccount
+        {
+            public string Username;
+            public string Uuid;
+            public bool IsSelected;
         }
 
         public static void RunInteractive()
@@ -149,9 +170,9 @@ namespace Amib
             NbtTag playerTag = dataCompound != null ? dataCompound.GetTag("Player") : null;
             NbtCompound playerCompound = playerTag != null ? playerTag.Value as NbtCompound : null;
 
-            if (dataCompound == null || playerCompound == null)
+            if (dataCompound == null)
             {
-                NetClient.LogError("level.dat thieu cau truc Data.Player.");
+                NetClient.LogError("level.dat thieu cau truc Data.");
                 return;
             }
 
@@ -159,13 +180,7 @@ namespace Amib
             Dictionary<string, string> uuidToName = LoadUsernameCaches(selectedWorld.GameDir);
             List<PlayerEntry> players = DiscoverPlayers(selectedWorld.WorldDir, currentHostUuid, uuidToName);
 
-            if (players.Count == 0)
-            {
-                NetClient.Log("[INFO] Khong tim thay du lieu nguoi choi nao trong world.");
-                return;
-            }
-
-            RunHostSelectionLoop(selectedWorld, levelDatPath, levelRoot, dataCompound, playerCompound, currentHostUuid, players);
+            RunHostSelectionLoop(appData, selectedWorld, levelDatPath, levelRoot, dataCompound, playerCompound, currentHostUuid, players, uuidToName);
         }
 
         private static List<WorldEntry> DiscoverWorlds(string minecraftDir)
@@ -417,13 +432,15 @@ namespace Amib
         }
 
         private static void RunHostSelectionLoop(
+            string appData,
             WorldEntry selectedWorld,
             string levelDatPath,
             NbtTag levelRoot,
             NbtCompound dataCompound,
             NbtCompound playerCompound,
             string currentHostUuid,
-            List<PlayerEntry> players)
+            List<PlayerEntry> players,
+            Dictionary<string, string> uuidToName)
         {
             while (true)
             {
@@ -460,6 +477,11 @@ namespace Amib
                             p.Uuid,
                             suffix));
                     }
+                    int newHostChoice = players.Count + 1;
+                    NetClient.Log(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "  {0:D2}: Tao ho so Host moi (nguoi choi moi chua tung vao world)",
+                        newHostChoice));
                     NetClient.Log("  00: Quay lai / Bo qua");
                     Console.Write("Chon so thu tu Host: ");
 
@@ -471,7 +493,7 @@ namespace Amib
 
                     int choice;
                     if (!int.TryParse(line.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out choice) ||
-                        choice < 0 || choice > players.Count)
+                        choice < 0 || choice > newHostChoice)
                     {
                         NetClient.Log("Lua chon khong hop le.");
                         continue;
@@ -485,6 +507,23 @@ namespace Amib
                             return;
                         }
                         break;
+                    }
+
+                    if (choice == newHostChoice)
+                    {
+                        if (HandleNewHostSelection(
+                            appData,
+                            selectedWorld,
+                            levelDatPath,
+                            levelRoot,
+                            dataCompound,
+                            playerCompound,
+                            currentHostUuid,
+                            uuidToName))
+                        {
+                            return;
+                        }
+                        continue;
                     }
 
                     PlayerEntry selected = players[choice - 1];
@@ -515,6 +554,573 @@ namespace Amib
                     return;
                 }
             }
+        }
+
+        private static bool HandleNewHostSelection(
+            string appData,
+            WorldEntry selectedWorld,
+            string levelDatPath,
+            NbtTag levelRoot,
+            NbtCompound dataCompound,
+            NbtCompound playerCompound,
+            string currentHostUuid,
+            Dictionary<string, string> uuidToName)
+        {
+            List<TlauncherAccount> tlauncherAccounts = LoadTlauncherAccounts(appData);
+            TlauncherAccount activeAccount = DetectActiveTlauncherAccount(tlauncherAccounts);
+
+            string username = null;
+            string targetUuid = null;
+            bool usedDetected = false;
+
+            if (activeAccount != null && !string.IsNullOrEmpty(activeAccount.Username))
+            {
+                string detectedUuid = ResolveTargetUuid(activeAccount.Username, activeAccount.Uuid, tlauncherAccounts, uuidToName);
+                bool eof;
+                bool useDetected = PromptYesNo(
+                    "Phat hien tai khoan TLauncher: " + activeAccount.Username + " (" + detectedUuid + "). Dung tai khoan nay? (Co/Khong): ",
+                    out eof);
+                if (eof)
+                {
+                    return true;
+                }
+                if (useDetected)
+                {
+                    username = activeAccount.Username;
+                    targetUuid = detectedUuid;
+                    usedDetected = true;
+                }
+            }
+
+            if (!usedDetected)
+            {
+                while (true)
+                {
+                    Console.Write("Nhap ten nhan vat TLauncher cua ban: ");
+                    string input = Console.ReadLine();
+                    if (input == null)
+                    {
+                        return true;
+                    }
+                    input = input.Trim();
+                    if (string.IsNullOrEmpty(input))
+                    {
+                        NetClient.Log("Ten nhan vat khong duoc de trong.");
+                        continue;
+                    }
+                    username = input;
+                    break;
+                }
+
+                targetUuid = ResolveTargetUuid(username, null, tlauncherAccounts, uuidToName);
+            }
+
+            string playerdataDir = Path.Combine(selectedWorld.WorldDir, "playerdata");
+            string targetDatPath = Path.Combine(playerdataDir, targetUuid + ".dat");
+            if (File.Exists(targetDatPath))
+            {
+                bool eof;
+                bool confirmed = PromptYesNo(
+                    "Ho so " + username + " (" + targetUuid + ") da ton tai. Chuyen Host sang ho so nay? (Co/Khong): ",
+                    out eof);
+                if (eof)
+                {
+                    return true;
+                }
+                if (!confirmed)
+                {
+                    return false;
+                }
+
+                PlayerEntry existingTarget = new PlayerEntry();
+                existingTarget.Uuid = targetUuid;
+                existingTarget.Name = username;
+                existingTarget.IsCurrentHost = false;
+
+                PerformHostSwap(
+                    selectedWorld,
+                    levelDatPath,
+                    levelRoot,
+                    dataCompound,
+                    playerCompound,
+                    currentHostUuid,
+                    existingTarget);
+                return true;
+            }
+            else
+            {
+                bool eof;
+                bool confirmed = PromptYesNo(
+                    "Xac nhan cat do Host cu va tao ho so moi cho " + username + " (" + targetUuid + ")? (Co/Khong): ",
+                    out eof);
+                if (eof)
+                {
+                    return true;
+                }
+                if (!confirmed)
+                {
+                    return false;
+                }
+
+                PerformNewHostSetup(
+                    selectedWorld,
+                    levelDatPath,
+                    levelRoot,
+                    dataCompound,
+                    playerCompound,
+                    currentHostUuid,
+                    username,
+                    targetUuid);
+                return true;
+            }
+        }
+
+        private static void PerformNewHostSetup(
+            WorldEntry selectedWorld,
+            string levelDatPath,
+            NbtTag levelRoot,
+            NbtCompound dataCompound,
+            NbtCompound playerCompound,
+            string currentHostUuid,
+            string username,
+            string targetUuid)
+        {
+            string playerdataDir = Path.Combine(selectedWorld.WorldDir, "playerdata");
+            try
+            {
+                File.Copy(levelDatPath, levelDatPath + ".bak", true);
+
+                if (playerCompound != null && !string.IsNullOrEmpty(currentHostUuid))
+                {
+                    Directory.CreateDirectory(playerdataDir);
+                    NbtTag oldHostRoot = new NbtTag(TagCompound, "", playerCompound);
+                    string oldHostPath = Path.Combine(playerdataDir, currentHostUuid + ".dat");
+                    string oldHostTmp = oldHostPath + ".tmp";
+                    WriteNbtGzip(oldHostTmp, oldHostRoot);
+                    NetClient.ReplaceFile(oldHostTmp, oldHostPath);
+                }
+
+                dataCompound.RemoveTag("Player");
+
+                string levelTmp = levelDatPath + ".tmp";
+                WriteNbtGzip(levelTmp, levelRoot);
+                NetClient.ReplaceFile(levelTmp, levelDatPath);
+
+                UpdateUserCache(selectedWorld.GameDir, username, targetUuid);
+
+                NetClient.Log("[OK] Da cat do Host cu va tao ho so moi cho " + username + " (" + targetUuid + ").");
+            }
+            catch (Exception ex)
+            {
+                NetClient.LogError("Loi khi tao ho so Host moi: " + ex.Message);
+            }
+        }
+
+        private static void UpdateUserCache(string gameDir, string username, string targetUuid)
+        {
+            if (string.IsNullOrEmpty(gameDir) || string.IsNullOrEmpty(username) || string.IsNullOrEmpty(targetUuid))
+            {
+                return;
+            }
+
+            try
+            {
+                string usercachePath = Path.Combine(gameDir, "usercache.json");
+                JavaScriptSerializer serializer = new JavaScriptSerializer();
+                List<object> entries = new List<object>();
+                bool alreadyListed = false;
+
+                if (File.Exists(usercachePath))
+                {
+                    string json = File.ReadAllText(usercachePath, Encoding.UTF8);
+                    IEnumerable parsedItems = serializer.DeserializeObject(json) as IEnumerable;
+                    if (parsedItems != null)
+                    {
+                        foreach (object item in parsedItems)
+                        {
+                            Dictionary<string, object> dict = item as Dictionary<string, object>;
+                            if (dict == null)
+                            {
+                                continue;
+                            }
+
+                            entries.Add(dict);
+
+                            object uuidObj;
+                            object nameObj;
+                            string existingUuid = dict.TryGetValue("uuid", out uuidObj) ? NormalizeUuid(uuidObj as string) : null;
+                            string existingName = dict.TryGetValue("name", out nameObj) ? nameObj as string : null;
+                            if (string.Equals(existingUuid, targetUuid, StringComparison.OrdinalIgnoreCase) &&
+                                string.Equals(existingName, username, StringComparison.OrdinalIgnoreCase))
+                            {
+                                alreadyListed = true;
+                            }
+                        }
+                    }
+                }
+
+                if (!alreadyListed)
+                {
+                    Dictionary<string, object> newEntry = new Dictionary<string, object>();
+                    newEntry["name"] = username;
+                    newEntry["uuid"] = targetUuid;
+                    entries.Add(newEntry);
+
+                    string outJson = serializer.Serialize(entries);
+                    string tmpPath = usercachePath + ".tmp";
+                    File.WriteAllText(tmpPath, outJson, Encoding.UTF8);
+                    NetClient.ReplaceFile(tmpPath, usercachePath);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static TlauncherAccount DetectActiveTlauncherAccount(List<TlauncherAccount> accounts)
+        {
+            if (accounts == null || accounts.Count == 0)
+            {
+                return null;
+            }
+
+            for (int i = 0; i < accounts.Count; i++)
+            {
+                if (accounts[i].IsSelected && !string.IsNullOrEmpty(accounts[i].Username))
+                {
+                    return accounts[i];
+                }
+            }
+
+            for (int i = 0; i < accounts.Count; i++)
+            {
+                if (!string.IsNullOrEmpty(accounts[i].Username))
+                {
+                    return accounts[i];
+                }
+            }
+
+            return null;
+        }
+
+        private static List<TlauncherAccount> LoadTlauncherAccounts(string appData)
+        {
+            List<TlauncherAccount> accounts = new List<TlauncherAccount>();
+            if (string.IsNullOrEmpty(appData))
+            {
+                return accounts;
+            }
+
+            string tlauncherDir = Path.Combine(appData, ".tlauncher");
+            if (!Directory.Exists(tlauncherDir))
+            {
+                return accounts;
+            }
+
+            JavaScriptSerializer serializer = new JavaScriptSerializer();
+            string[] jsonFiles = new string[] { "accounts.json", "tlauncher-accounts.json" };
+            for (int i = 0; i < jsonFiles.Length; i++)
+            {
+                string path = Path.Combine(tlauncherDir, jsonFiles[i]);
+                if (!File.Exists(path))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    string json = File.ReadAllText(path, Encoding.UTF8);
+                    object parsed = serializer.DeserializeObject(json);
+                    ExtractAccountsFromJsonObject(parsed, accounts);
+                }
+                catch
+                {
+                }
+            }
+
+            string[] propFiles = new string[] { "tlauncher-2.0.properties", "tlauncher.properties" };
+            for (int i = 0; i < propFiles.Length; i++)
+            {
+                string path = Path.Combine(tlauncherDir, propFiles[i]);
+                if (!File.Exists(path))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    ExtractAccountFromProperties(path, accounts);
+                }
+                catch
+                {
+                }
+            }
+
+            return accounts;
+        }
+
+        private static void ExtractAccountsFromJsonObject(object parsed, List<TlauncherAccount> accounts)
+        {
+            if (parsed == null)
+            {
+                return;
+            }
+
+            Dictionary<string, object> rootDict = parsed as Dictionary<string, object>;
+            if (rootDict != null)
+            {
+                string selectedKey = GetFirstString(rootDict, new string[] { "selectedAccount", "activeAccount", "selected", "current" });
+
+                object accountsObj;
+                if (rootDict.TryGetValue("accounts", out accountsObj))
+                {
+                    ExtractAccountsCollection(accountsObj, selectedKey, accounts);
+                    return;
+                }
+
+                TlauncherAccount single = ParseAccountDict(rootDict, selectedKey);
+                if (single != null)
+                {
+                    accounts.Add(single);
+                }
+                return;
+            }
+
+            IEnumerable list = parsed as IEnumerable;
+            if (list != null)
+            {
+                ExtractAccountsCollection(list, null, accounts);
+            }
+        }
+
+        private static void ExtractAccountsCollection(object collectionObj, string selectedKey, List<TlauncherAccount> accounts)
+        {
+            if (collectionObj == null)
+            {
+                return;
+            }
+
+            Dictionary<string, object> map = collectionObj as Dictionary<string, object>;
+            if (map != null)
+            {
+                foreach (KeyValuePair<string, object> kv in map)
+                {
+                    Dictionary<string, object> entryDict = kv.Value as Dictionary<string, object>;
+                    if (entryDict != null)
+                    {
+                        TlauncherAccount acc = ParseAccountDict(entryDict, selectedKey);
+                        if (acc != null)
+                        {
+                            if (!acc.IsSelected && !string.IsNullOrEmpty(selectedKey) &&
+                                string.Equals(kv.Key, selectedKey, StringComparison.OrdinalIgnoreCase))
+                            {
+                                acc.IsSelected = true;
+                            }
+                            accounts.Add(acc);
+                        }
+                    }
+                }
+                return;
+            }
+
+            IEnumerable items = collectionObj as IEnumerable;
+            if (items != null)
+            {
+                foreach (object item in items)
+                {
+                    Dictionary<string, object> entryDict = item as Dictionary<string, object>;
+                    if (entryDict != null)
+                    {
+                        TlauncherAccount acc = ParseAccountDict(entryDict, selectedKey);
+                        if (acc != null)
+                        {
+                            accounts.Add(acc);
+                        }
+                    }
+                }
+            }
+        }
+
+        private static TlauncherAccount ParseAccountDict(Dictionary<string, object> dict, string selectedKey)
+        {
+            if (dict == null)
+            {
+                return null;
+            }
+
+            string displayName = GetFirstString(dict, new string[] { "displayName", "name", "username", "login", "user" });
+            if (string.IsNullOrEmpty(displayName))
+            {
+                return null;
+            }
+
+            string rawUuid = GetFirstString(dict, new string[] { "uuid", "profileId", "userId", "id" });
+            string normalizedUuid = NormalizeUuid(rawUuid);
+
+            bool isSelected = GetBool(dict, "selected") || GetBool(dict, "active") || GetBool(dict, "isSelected");
+            if (!isSelected && !string.IsNullOrEmpty(selectedKey))
+            {
+                string username = GetFirstString(dict, new string[] { "username", "displayName", "name", "id" });
+                if (string.Equals(selectedKey, displayName, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(selectedKey, username, StringComparison.OrdinalIgnoreCase) ||
+                    (normalizedUuid != null && string.Equals(NormalizeUuid(selectedKey), normalizedUuid, StringComparison.OrdinalIgnoreCase)))
+                {
+                    isSelected = true;
+                }
+            }
+
+            TlauncherAccount acc = new TlauncherAccount();
+            acc.Username = displayName.Trim();
+            acc.Uuid = normalizedUuid;
+            acc.IsSelected = isSelected;
+            return acc;
+        }
+
+        private static void ExtractAccountFromProperties(string path, List<TlauncherAccount> accounts)
+        {
+            string[] lines = File.ReadAllLines(path, Encoding.UTF8);
+            string username = null;
+            string uuid = null;
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i];
+                if (string.IsNullOrEmpty(line))
+                {
+                    continue;
+                }
+                string trimmed = line.Trim();
+                if (trimmed.Length == 0 || trimmed[0] == '#' || trimmed[0] == '!')
+                {
+                    continue;
+                }
+
+                int eqIndex = trimmed.IndexOf('=');
+                if (eqIndex <= 0)
+                {
+                    continue;
+                }
+
+                string key = trimmed.Substring(0, eqIndex).Trim().ToLowerInvariant();
+                string val = trimmed.Substring(eqIndex + 1).Trim();
+                if (string.IsNullOrEmpty(val))
+                {
+                    continue;
+                }
+
+                if (key == "login.account" || key == "auth.username" || key == "username" ||
+                    key == "player.name" || key == "tlauncher.account" || key == "account.username")
+                {
+                    if (username == null &&
+                        !string.Equals(val, "null", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(val, "false", StringComparison.OrdinalIgnoreCase))
+                    {
+                        username = val;
+                    }
+                }
+                else if (key == "auth.uuid" || key == "uuid" || key == "account.uuid")
+                {
+                    string normalized = NormalizeUuid(val);
+                    if (normalized != null && uuid == null)
+                    {
+                        uuid = normalized;
+                    }
+                }
+            }
+
+            if (!string.IsNullOrEmpty(username))
+            {
+                TlauncherAccount acc = new TlauncherAccount();
+                acc.Username = username;
+                acc.Uuid = uuid;
+                acc.IsSelected = true;
+                accounts.Add(acc);
+            }
+        }
+
+        private static string GetFirstString(Dictionary<string, object> dict, string[] keys)
+        {
+            for (int i = 0; i < keys.Length; i++)
+            {
+                object val;
+                if (dict.TryGetValue(keys[i], out val))
+                {
+                    string s = val as string;
+                    if (!string.IsNullOrEmpty(s))
+                    {
+                        return s;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static bool GetBool(Dictionary<string, object> dict, string key)
+        {
+            object val;
+            if (dict.TryGetValue(key, out val) && val is bool)
+            {
+                return (bool)val;
+            }
+            return false;
+        }
+
+        private static string ResolveTargetUuid(
+            string username,
+            string explicitUuid,
+            List<TlauncherAccount> tlauncherAccounts,
+            Dictionary<string, string> uuidToName)
+        {
+            if (!string.IsNullOrEmpty(explicitUuid))
+            {
+                return explicitUuid;
+            }
+
+            if (tlauncherAccounts != null)
+            {
+                for (int i = 0; i < tlauncherAccounts.Count; i++)
+                {
+                    TlauncherAccount acc = tlauncherAccounts[i];
+                    if (!string.IsNullOrEmpty(acc.Uuid) &&
+                        string.Equals(acc.Username, username, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return acc.Uuid;
+                    }
+                }
+            }
+
+            if (uuidToName != null)
+            {
+                foreach (KeyValuePair<string, string> kv in uuidToName)
+                {
+                    if (string.Equals(kv.Value, username, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return kv.Key;
+                    }
+                }
+            }
+
+            return ComputeOfflineUuid(username);
+        }
+
+        private static string ComputeOfflineUuid(string username)
+        {
+            byte[] inputBytes = Encoding.UTF8.GetBytes("OfflinePlayer:" + username);
+            byte[] hash;
+            using (MD5 md5 = MD5.Create())
+            {
+                hash = md5.ComputeHash(inputBytes);
+            }
+
+            hash[6] = (byte)((hash[6] & 0x0F) | 0x30);
+            hash[8] = (byte)((hash[8] & 0x3F) | 0x80);
+
+            StringBuilder sb = new StringBuilder(32);
+            for (int i = 0; i < 16; i++)
+            {
+                sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
+            }
+            return FormatHexAsUuid(sb.ToString());
         }
 
         private static void PerformHostSwap(
@@ -555,7 +1161,7 @@ namespace Amib
                 File.Copy(levelDatPath, levelDatPath + ".bak", true);
                 File.Copy(targetDatPath, targetDatPath + ".bak", true);
 
-                if (!string.IsNullOrEmpty(currentHostUuid))
+                if (playerCompound != null && !string.IsNullOrEmpty(currentHostUuid))
                 {
                     NbtTag oldHostRoot = new NbtTag(TagCompound, "", playerCompound);
                     string oldHostPath = Path.Combine(playerdataDir, currentHostUuid + ".dat");
@@ -563,7 +1169,7 @@ namespace Amib
                     WriteNbtGzip(oldHostTmp, oldHostRoot);
                     NetClient.ReplaceFile(oldHostTmp, oldHostPath);
                 }
-                else
+                else if (playerCompound != null)
                 {
                     NetClient.Log("[WARN] Khong xac dinh duoc UUID Host hien tai trong level.dat, bo qua luu Host cu vao playerdata.");
                 }

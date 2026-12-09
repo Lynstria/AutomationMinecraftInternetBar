@@ -1,0 +1,7 @@
+{
+  "telegram_token": "YOUR_TELEGRAM_BOT_TOKEN",
+  "telegram_chat_id": "YOUR_TELEGRAM_CHAT_ID",
+  "refresh_token": "YOUR_GOOGLE_OAUTH2_REFRESH_TOKEN",
+  "client_id": "YOUR_GOOGLE_OAUTH2_CLIENT_ID",
+  "client_secret": "YOUR_GOOGLE_OAUTH2_CLIENT_SECRET"
+}

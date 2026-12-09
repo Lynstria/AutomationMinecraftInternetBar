@@ -1,0 +1,17 @@
+{
+  "jvm": {
+    "1": {
+      "id": 1,
+      "name": "jdk-21",
+      "path": "C:\\Java\\jdk-21",
+      "args": [
+        "-Xms4G",
+        "-Xmx10G",
+        "-XX:+UseZGC",
+        "-XX:+ZGenerational",
+        "-XX:MaxDirectMemorySize=3G",
+        "-XX:+PerfDisableSharedMem"
+      ]
+    }
+  }
+}

@@ -13,12 +13,12 @@ $repoZip = Join-Path $env:TEMP "repo_main.zip"
 $tempRepoDir = Join-Path $env:TEMP "AutomationMinecraftInternetBar-main"
 
 $essentialRelPaths = @(
-    "src\NetClient.cs",
-    "src\Tl1Pipeline.cs",
-    "src\Tl1HostSwitcher.cs",
-    "src\Tl2CryptoAuth.cs",
-    "src\Tl2Drive.cs",
-    "TL1\minecraft_tlauncher_java_config.json"
+    "src\Core\NetClient.cs",
+    "src\TL1\Tl1Pipeline.cs",
+    "src\TL1\Tl1HostSwitcher.cs",
+    "src\TL2\Tl2CryptoAuth.cs",
+    "src\TL2\Tl2Drive.cs",
+    "src\TL1\minecraft_tlauncher_java_config.json"
 )
 
 function Test-RepoFiles {
@@ -73,11 +73,11 @@ if (-not ([System.Management.Automation.PSTypeName]'Amib.App').Type) {
     Write-Host "Compiling C# modules..." -ForegroundColor Cyan
     try {
         $csFiles = @(
-            "src\NetClient.cs",
-            "src\Tl1Pipeline.cs",
-            "src\Tl1HostSwitcher.cs",
-            "src\Tl2CryptoAuth.cs",
-            "src\Tl2Drive.cs"
+            "src\Core\NetClient.cs",
+            "src\TL1\Tl1Pipeline.cs",
+            "src\TL1\Tl1HostSwitcher.cs",
+            "src\TL2\Tl2CryptoAuth.cs",
+            "src\TL2\Tl2Drive.cs"
         )
         $usingSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
         $usingList = New-Object 'System.Collections.Generic.List[string]'
@@ -135,10 +135,10 @@ if ($cleanChoice -eq "2") {
     }
 
     $tl1FileNames = @(
-        "GraalVM.zip",
+        "Temurin21.zip",
         "versions.zip",
         "Tlauncher-Installer-1.9.5.1.exe",
-        "graalvm_extract",
+        "temurin21_extract",
         "versions_extract",
         "mc_path.txt"
     )
@@ -148,7 +148,7 @@ if ($cleanChoice -eq "2") {
 
     $userDownloads = if ($env:USERPROFILE) { Join-Path $env:USERPROFILE "Downloads" } else { $null }
     if ($userDownloads -and (Test-Path -LiteralPath $userDownloads -PathType Container)) {
-        foreach ($name in @("GraalVM.zip", "versions.zip", "Tlauncher-Installer-1.9.5.1.exe")) {
+        foreach ($name in @("Temurin21.zip", "versions.zip", "Tlauncher-Installer-1.9.5.1.exe")) {
             [void]$cleanupTargets.Add((Join-Path $userDownloads $name))
         }
     }
