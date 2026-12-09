@@ -1,286 +1,170 @@
 # Main.ps1 - Automation Minecraft Internet Bar
-# Pipeline: Download repo.zip -> python_embed -> TL1/TL2
+# PowerShell 5.1+ entry point with in-memory C# compilation (Add-Type)
 
 $OutputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$ErrorActionPreference = "Continue"
-$env:PYTHONUNBUFFERED = "1"
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-# Download repo.zip + python_embed.zip first
+$ErrorActionPreference = "Continue"
+
 $repoUrl = "https://github.com/Lynstria/AutomationMinecraftInternetBar/archive/refs/heads/main.zip"
 $repoZip = Join-Path $env:TEMP "repo_main.zip"
-$repoDir = Join-Path $env:TEMP "AutomationMinecraftInternetBar-main"
+$tempRepoDir = Join-Path $env:TEMP "AutomationMinecraftInternetBar-main"
 
-$headers = @{ "User-Agent" = "Mozilla/5.0" }
+$essentialRelPaths = @(
+    "src\NetClient.cs",
+    "src\Tl1Pipeline.cs",
+    "src\Tl1HostSwitcher.cs",
+    "src\Tl2CryptoAuth.cs",
+    "src\Tl2Drive.cs",
+    "TL1\minecraft_tlauncher_java_config.json"
+)
 
-# Helper: Download file with progress
-function Get-WebFile {
-    param($url, $outFile, $activity)
-    Write-Host "$activity..." -NoNewline
-    try {
-        Invoke-WebRequest -Uri $url -OutFile $outFile -Headers $global:headers -TimeoutSec 300
-        Write-Host " 100%" -NoNewline
-    } catch {
-        Write-Host " FAILED" -NoNewline
-        throw
-    } finally {
-        Write-Host ""
-    }
-}
-
-function Invoke-PythonScript {
-    param($pythonDir, $scriptName, $scriptPath)
-
-    $pythonExe = Join-Path $pythonDir "python.exe"
-    if (-not $scriptPath) {
-        $scriptPath = Join-Path $pythonDir $scriptName
-    }
-
-    if (-not (Test-Path $scriptPath)) {
-        Write-Host "Script not found: $scriptPath" -ForegroundColor Red
+function Test-RepoFiles {
+    param([string]$BaseDir)
+    if ([string]::IsNullOrWhiteSpace($BaseDir) -or -not (Test-Path -LiteralPath $BaseDir -PathType Container)) {
         return $false
     }
-
-    $prevErrorPref = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-
-    # Run Python, stream stdout+stderr to console in real-time (fix irm|iex output loss)
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $pythonExe
-    $psi.Arguments = "`"$scriptPath`""
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.CreateNoWindow = $true
-    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
-    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
-    $proc = New-Object System.Diagnostics.Process
-    $proc.StartInfo = $psi
-    $proc.Start() | Out-Null
-    while (-not $proc.HasExited) {
-        while (-not $proc.StandardOutput.EndOfStream) {
-            $line = $proc.StandardOutput.ReadLine()
-            if ($line) { Write-Host $line }
+    foreach ($rel in $essentialRelPaths) {
+        if (-not (Test-Path -LiteralPath (Join-Path $BaseDir $rel) -PathType Leaf)) {
+            return $false
         }
-        while (-not $proc.StandardError.EndOfStream) {
-            $line = $proc.StandardError.ReadLine()
-            if ($line) { Write-Host $line -ForegroundColor Red }
-        }
-        Start-Sleep -Milliseconds 100
-    }
-    # Final flush
-    while (-not $proc.StandardOutput.EndOfStream) {
-        $line = $proc.StandardOutput.ReadLine()
-        if ($line) { Write-Host $line }
-    }
-    while (-not $proc.StandardError.EndOfStream) {
-        $line = $proc.StandardError.ReadLine()
-        if ($line) { Write-Host $line -ForegroundColor Red }
-    }
-    $exitCode = $proc.ExitCode
-
-    $ErrorActionPreference = $prevErrorPref
-
-    if ($exitCode -ne 0) {
-        Write-Host "$scriptName exited with code $exitCode" -ForegroundColor Red
-        return $false
     }
     return $true
 }
 
-# Check if repo already exists with essential files
-$essentialFiles = @(
-    (Join-Path $repoDir "Main.ps1"),
-    (Join-Path $repoDir "TL1\Download.py"),
-    (Join-Path $repoDir "TL1\Exec.py"),
-    (Join-Path $repoDir "TL1\CustomCore.py"),
-    (Join-Path $repoDir "TL2\nothing.enc"),
-    (Join-Path $repoDir "TL2\Decode.py"),
-    (Join-Path $repoDir "TL2\Shield.py"),
-    (Join-Path $repoDir "TL2\Menu2.py")
-)
+$isRemote = $true
+$repoDir = $tempRepoDir
 
-$repoReady = $false
-if (Test-Path $repoDir) {
-    $allExist = $true
-    foreach ($f in $essentialFiles) {
-        if (-not (Test-Path $f)) {
-            $allExist = $false
-            break
-        }
-    }
-    if ($allExist) {
-        Write-Host "Repo already exists with all files, skipping download." -ForegroundColor Green
-        $repoReady = $true
-    } else {
-        Write-Host "Repo exists but missing files, re-downloading..." -ForegroundColor Yellow
-    }
-}
-
-if (-not $repoReady) {
+if (Test-RepoFiles -BaseDir $PSScriptRoot) {
+    $isRemote = $false
+    $repoDir = $PSScriptRoot
+    Write-Host "Using local repository: $repoDir" -ForegroundColor Green
+} else {
+    Write-Host "Downloading latest repository..." -ForegroundColor Cyan
     try {
-        Get-WebFile -url $repoUrl -outFile $repoZip -activity "Downloading repo"
-        if (Test-Path $repoDir) {
-            Remove-Item $repoDir -Recurse -Force -ErrorAction SilentlyContinue
+        Invoke-WebRequest -Uri $repoUrl -OutFile $repoZip -Headers @{ "User-Agent" = "Mozilla/5.0" } -UseBasicParsing -TimeoutSec 300 -ErrorAction Stop
+        if (Test-Path -LiteralPath $repoDir) {
+            Remove-Item -LiteralPath $repoDir -Recurse -Force -ErrorAction SilentlyContinue
         }
-        Expand-Archive -Path $repoZip -DestinationPath $env:TEMP -Force
-        Write-Host "Repo extracted" -ForegroundColor Green
+        Expand-Archive -LiteralPath $repoZip -DestinationPath $env:TEMP -Force -ErrorAction Stop
 
-        # Verify essential files after extract
         $missing = $false
-        foreach ($f in $essentialFiles) {
-            if (-not (Test-Path $f)) {
-                Write-Host "Missing file: $f" -ForegroundColor Red
+        foreach ($rel in $essentialRelPaths) {
+            $target = Join-Path $repoDir $rel
+            if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
+                Write-Host "Missing file: $target" -ForegroundColor Red
                 $missing = $true
             }
         }
         if ($missing) {
-            Write-Host "Repo missing files. Check GitHub repo." -ForegroundColor Red
+            Write-Host "Repository is missing required files. Check GitHub repo." -ForegroundColor Red
             exit 1
         }
-        Write-Host "All files ok" -ForegroundColor Green
-        $repoReady = $true
+        Write-Host "Repository ready: $repoDir" -ForegroundColor Green
     } catch {
-        Write-Host "Failed to download repo: $_" -ForegroundColor Red
+        Write-Host "Failed to download/extract repository: $_" -ForegroundColor Red
         exit 1
     }
 }
 
-# Download Python embed (skip if exists)
-$embedUrl = "https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip"
-$embedZip = Join-Path $env:TEMP "python_embed.zip"
-$embedDir = Join-Path $repoDir "python_embed"
-
-$embedReady = $false
-if ((Test-Path $embedDir) -and (Test-Path (Join-Path $embedDir "python.exe"))) {
-    Write-Host "Python embed already exists, skipping download." -ForegroundColor Green
-    $embedReady = $true
-}
-
-if (-not $embedReady) {
+if (-not ([System.Management.Automation.PSTypeName]'Amib.App').Type) {
+    Write-Host "Compiling C# modules..." -ForegroundColor Cyan
     try {
-        Get-WebFile -url $embedUrl -outFile $embedZip -activity "Downloading Python embed"
-        if (Test-Path $embedDir) {
-            Remove-Item $embedDir -Recurse -Force -ErrorAction SilentlyContinue
+        $csFiles = @(
+            "src\NetClient.cs",
+            "src\Tl1Pipeline.cs",
+            "src\Tl1HostSwitcher.cs",
+            "src\Tl2CryptoAuth.cs",
+            "src\Tl2Drive.cs"
+        )
+        $usingSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+        $usingList = New-Object 'System.Collections.Generic.List[string]'
+        $bodyBuilder = New-Object 'System.Text.StringBuilder'
+
+        foreach ($rel in $csFiles) {
+            $fullPath = Join-Path $repoDir $rel
+            $content = [System.IO.File]::ReadAllText($fullPath, [System.Text.Encoding]::UTF8)
+            $lines = $content -split "`r?`n"
+            [void]$bodyBuilder.AppendLine("// --- $rel ---")
+            foreach ($line in $lines) {
+                if ($line -match '^\s*using\s+[^\(;]+;\s*$') {
+                    $trimmed = $line.Trim()
+                    if ($usingSet.Add($trimmed)) {
+                        [void]$usingList.Add($trimmed)
+                    }
+                } else {
+                    [void]$bodyBuilder.AppendLine($line)
+                }
+            }
         }
-        New-Item -ItemType Directory -Path $embedDir -Force | Out-Null
-        Expand-Archive -Path $embedZip -DestinationPath $embedDir -Force
-        Write-Host "Python embed ready" -ForegroundColor Green
+
+        $combinedCs = ($usingList -join [Environment]::NewLine) + [Environment]::NewLine + [Environment]::NewLine + $bodyBuilder.ToString()
+        Add-Type -TypeDefinition $combinedCs -ReferencedAssemblies @(
+            "System.Net.Http",
+            "System.IO.Compression",
+            "System.IO.Compression.FileSystem",
+            "System.Web.Extensions",
+            "System.Core"
+        ) -ErrorAction Stop
     } catch {
-        Write-Host "Failed to download Python embed: $_" -ForegroundColor Red
+        Write-Host "Compilation failed: $_" -ForegroundColor Red
         exit 1
     }
 }
 
-while ($true) {
-    Write-Host "=== Automation Minecraft Internet Bar ===" -ForegroundColor Green
-    Write-Host "1. Download (TL1)" -ForegroundColor Yellow
-    Write-Host "2. Upload (TL2)" -ForegroundColor Yellow
-    Write-Host "3. Exit" -ForegroundColor Yellow
-
-    $choice = Read-Host "Select option (1-3)"
-
-    $hasError = $false
-
-    if ($choice -eq "1") {
-        try {
-            $tl1Dir = Join-Path $repoDir "TL1"
-            $ok = Invoke-PythonScript -pythonDir $embedDir -scriptPath (Join-Path $tl1Dir "Download.py")
-            if (-not $ok) {
-                Write-Host "Download.py FAILED!" -ForegroundColor Red
-                $hasError = $true
-            }
-
-            if (-not $hasError) {
-                $ok = Invoke-PythonScript -pythonDir $embedDir -scriptPath (Join-Path $tl1Dir "Exec.py")
-                if (-not $ok) {
-                    Write-Host "Exec.py FAILED!" -ForegroundColor Red
-                    $hasError = $true
-                }
-            }
-
-            if (-not $hasError) {
-                $ok = Invoke-PythonScript -pythonDir $embedDir -scriptPath (Join-Path $tl1Dir "CustomCore.py")
-                if (-not $ok) {
-                    Write-Host "CustomCore.py FAILED!" -ForegroundColor Red
-                    $hasError = $true
-                }
-            }
-
-            if (-not $hasError) {
-                Write-Host "Branch 1 done! You can open Tlauncher and play Minecraft." -ForegroundColor Green
-            }
-
-        } catch {
-            Write-Host "Pipeline error: $_" -ForegroundColor Red
-            $hasError = $true
-        }
-
-        # Ask user about temp files
-        Write-Host ""
-        Write-Host "1. Keep temp files (repo + python_embed)" -ForegroundColor Yellow
-        Write-Host "2. Delete all (temp files + repo)" -ForegroundColor Yellow
-        $cleanChoice = Read-Host "Select option"
-
-        if ($cleanChoice -eq "2") {
-            $tempFiles = @(
-                (Join-Path $env:TEMP "mc_path.txt"),
-                (Join-Path $env:TEMP "python_embed.zip"),
-                (Join-Path $env:TEMP "python_embed"),
-                (Join-Path $env:TEMP "GraalVM.zip"),
-                (Join-Path $env:TEMP "versions.zip"),
-                (Join-Path $env:TEMP "Tlauncher-Installer-1.9.5.1.exe"),
-                $repoDir
-            )
-            foreach ($file in $tempFiles) {
-                if (Test-Path $file) {
-                    Remove-Item $file -Recurse -Force -ErrorAction SilentlyContinue
-                }
-            }
-            Write-Host "Deleted all temp files and repo." -ForegroundColor Green
-        } else {
-            Write-Host "Temp files kept: $repoDir, $embedDir" -ForegroundColor Cyan
-        }
-
-    } elseif ($choice -eq "2") {
-        Write-Host "Starting TL2 pipeline..." -ForegroundColor Green
-        $pythonExe = Join-Path $embedDir "python.exe"
-        $repoRoot = $repoDir
-
-        $nothingEnc = Join-Path $repoRoot "TL2\nothing.enc"
-        if (-not (Test-Path $nothingEnc)) {
-            Write-Host "Error: nothing.enc not found at $nothingEnc" -ForegroundColor Red
-            continue
-        }
-
-        $decodePs1 = Join-Path $repoRoot "TL2\Decode.py"
-        Write-Host "Decrypting..." -ForegroundColor Cyan
-        & $pythonExe $decodePs1
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host "Decryption failed!" -ForegroundColor Red
-        } else {
-            Write-Host "Decryption successful!" -ForegroundColor Green
-
-            $shieldPs1 = Join-Path $repoRoot "TL2\Shield.py"
-            Write-Host "Sending auth code..." -ForegroundColor Cyan
-            & $pythonExe $shieldPs1
-            if ($LASTEXITCODE -ne 0) {
-                Write-Host "Auth send failed!" -ForegroundColor Red
-            } else {
-                Write-Host "Auth sent!" -ForegroundColor Green
-
-                $menu2Ps1 = Join-Path $repoRoot "TL2\Menu2.py"
-                Write-Host "Opening Menu2..." -ForegroundColor Cyan
-                & $pythonExe $menu2Ps1
-                if ($LASTEXITCODE -ne 0) {
-                    Write-Host "Menu2 failed!" -ForegroundColor Red
-                } else {
-                    Write-Host "Menu2 opened!" -ForegroundColor Green
-                }
-            }
-        }
-
-    } elseif ($choice -eq "3") {
-        break
-    }
+$exitCode = 0
+try {
+    $exitCode = [Amib.App]::Run($repoDir)
+} catch {
+    Write-Host "Application error: $_" -ForegroundColor Red
+    $exitCode = 1
 }
+
+Write-Host ""
+Write-Host "1. Keep temp files" -ForegroundColor Yellow
+Write-Host "2. Delete temp files & repo" -ForegroundColor Yellow
+$cleanChoice = Read-Host "Select option (1-2)"
+
+if ($cleanChoice -eq "2") {
+    $cleanupTargets = New-Object 'System.Collections.Generic.List[string]'
+    [void]$cleanupTargets.Add($repoZip)
+    if ($isRemote) {
+        [void]$cleanupTargets.Add($repoDir)
+    }
+
+    $tl1FileNames = @(
+        "GraalVM.zip",
+        "versions.zip",
+        "Tlauncher-Installer-1.9.5.1.exe",
+        "graalvm_extract",
+        "versions_extract",
+        "mc_path.txt"
+    )
+    foreach ($name in $tl1FileNames) {
+        [void]$cleanupTargets.Add((Join-Path $env:TEMP $name))
+    }
+
+    $userDownloads = if ($env:USERPROFILE) { Join-Path $env:USERPROFILE "Downloads" } else { $null }
+    if ($userDownloads -and (Test-Path -LiteralPath $userDownloads -PathType Container)) {
+        foreach ($name in @("GraalVM.zip", "versions.zip", "Tlauncher-Installer-1.9.5.1.exe")) {
+            [void]$cleanupTargets.Add((Join-Path $userDownloads $name))
+        }
+    }
+
+    foreach ($target in $cleanupTargets) {
+        if ($target -and (Test-Path -LiteralPath $target)) {
+            Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if ($isRemote) {
+        Write-Host "Deleted temp files and repo." -ForegroundColor Green
+    } else {
+        Write-Host "Deleted temp files (local repository preserved)." -ForegroundColor Green
+    }
+} else {
+    Write-Host "Temp files kept." -ForegroundColor Cyan
+}
+
+exit $exitCode

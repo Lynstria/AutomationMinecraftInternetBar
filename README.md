@@ -1,109 +1,54 @@
-# Automation Minecraft Internet Bar (v2.8 - Stable)
+# Automation Minecraft Internet Bar
 
-Dự án cá nhân, tự động hóa cài đặt Minecraft (TL1) + Upload versions lên Drive (TL2).
-
-**Không dành cho công khai hay hội nhóm khác.**
-
-Kết hợp logic người dùng với Claude Code, vận dụng và thử nghiệm model code, ngữ cảnh và test AI model + Claude Code.
-
-## Luồng hoạt động
-
-**TL1 (Cài đặt cho người chơi):**
-```
-Main.ps1 -> Python embed -> Download.py -> Exec.py -> CustomCore.py
-```
-
-**TL2 (Upload versions):**
-```
-Main.ps1 -> Decode.py -> Shield.py -> Menu2.py -> Upload.py / Manager.ps1
-```
-
-## TL1: Tải & Cài đặt
-
-1. **Main.ps1** - Menu chọn, tải Python embed, gọi tuần tự các script Python, cache repo check
-2. **Download.py** - Tải TLauncher.exe + GraalVM.zip + versions.zip (thử lại 3 lần, hỗ trợ Drive, stdlib only)
-3. **Exec.py** - Chạy TLauncher installer (HITL), giải nén GraalVM -> C:\Java\, cài versions vào .minecraft\
-4. **CustomCore.py** - Ghi cấu hình java vào .tlauncher\
-
-## TL2: Upload & Quản lý Versions
-
-1. **Decode.py** - AES256 giải mã nothing.enc -> Code.txt (thông tin xác thực Drive)
-2. **Shield.py** - Xác thực mã 4 số Discord
-3. **Menu2.py** - Menu: Upload / Manager
-4. **Upload.py** - Nén `.minecraft\versions\` thành `.minecraft\versions-YYYY-MM-DD.zip`, upload Drive (timeout 300s)
-5. **Manager.ps1** - UI tương tác: di chuyển mũi tên, space chọn/bỏ chọn, xóa revisions, output UTF-8
+Công cụ tự động hóa cài đặt Minecraft cho máy trạm (TL1), hoán đổi kho đồ Host Singleplayer qua NBT, và nén/upload/quản lý `versions` trên Google Drive (TL2). Chạy trực tiếp bằng PowerShell 5.1+ và C# biên dịch trong RAM (`.NET Framework 4.x`), không cần Python hay tệp `.exe` ngoài.
 
 ## Cách dùng
 
-**Chạy trực tiếp (RAM, không cần clone):**
+Chạy trực tiếp trên PowerShell (Windows 10/11):
+
 ```powershell
 irm https://raw.githubusercontent.com/Lynstria/AutomationMinecraftInternetBar/main/Main.ps1 | iex
 ```
 
-**Chạy từ repo:**
+Hoặc chạy từ thư mục mã nguồn:
+
 ```powershell
 .\Main.ps1
 ```
-Chọn **1** cho TL1, **2** cho TL2.
+
+## Luồng hoạt động
+
+### TL1 — Cài đặt & Mở Host
+1. **Kiểm tra TLauncher**:
+   - **Chưa cài**: tải song song TLauncher, GraalVM và `versions.zip`, giải nén GraalVM vào `C:\Java\`, giải nén `versions` vào `.minecraft\`, ghi cấu hình Java vào `.tlauncher\` và chạy trình cài đặt (hỗ trợ UAC).
+   - **Đã cài**: chọn `1` (cài lại `versions.zip` và chọn Host) hoặc `2` (chỉ quét và chọn Host).
+2. **Mở Host (NBT Switcher)**: quét thế giới trong `versions\*\saves\*` và `saves\*`, liệt kê người chơi (`Name` + `UUID`), sao lưu `.bak` và hoán đổi an toàn `Data.Player` trong `level.dat` với `playerdata\<UUID>.dat` để người mở Host giữ đúng kho đồ của mình.
+
+### TL2 — Upload & Quản lý Google Drive
+1. **Xác thực bảo mật**: đọc `TL2\nothing.enc` cục bộ hoặc dán chuỗi Base64 (ẩn ký tự nhập kiểu `sudo`), giải mã trong RAM bằng PBKDF2 (300.000 vòng) + AES-256-CBC + HMAC-SHA256, sau đó xác thực OTP 4 số qua Telegram Bot.
+2. **Upload**: nén `.minecraft\versions\` (không nén) và đẩy lên Google Drive dạng stream từng đoạn 8 MB, tự xóa tệp nén tạm sau khi xong.
+3. **Manager**: liệt kê và chọn xóa các revision cũ trên Google Drive (chặn xóa revision cuối cùng).
 
 ## Cấu trúc
 
-```
+```text
 AutomationMinecraftInternetBar/
-├── Main.ps1                        # Điểm vào (PowerShell, UTF-8, cache check)
-├── TL1/
-│   ├── Download.py                  # Tải 3 file (stdlib only, UTF-8, no logger)
-│   ├── Exec.py                     # Cài TLauncher + thiết lập Java
-│   ├── CustomCore.py               # Ghi cấu hình java
-│   └── minecraft_tlauncher_java_config.json
-├── TL2/
-│   ├── Decode.py                   # Giải mã AES (UTF-8)
-│   ├── Shield.py                   # Xác thực Discord (UTF-8)
-│   ├── Menu2.py                   # Menu TL2 (UTF-8)
-│   ├── Manager.ps1                # Quản lý file Drive (UTF-8, điều hướng mũi tên)
-│   ├── Stage_upload/
-│   │   ├── Upload.py             # Nén + upload (UTF-8, timeout 300s)
-│   │   └── Manager.py           # Liệt kê file Drive -> JSON (UTF-8)
-│   └── lib_pure/
-│       └── aes_pure.py            # AES256 thuần Python (UTF-8)
+├── Main.ps1                                 # Bộ nạp PowerShell, biên dịch C# trong RAM
+├── src/
+│   ├── NetClient.cs                         # HttpClient, retry, tải Drive, thay thế tệp an toàn
+│   ├── Tl1Pipeline.cs                       # Kiểm tra TLauncher, tải/cài song song, cấu hình Java
+│   ├── Tl1HostSwitcher.cs                   # Đọc/ghi NBT GZip, hoán đổi Host level.dat
+│   ├── Tl2CryptoAuth.cs                     # Giải mã PBKDF2/AES-CBC/HMAC trong RAM, OTP Telegram
+│   └── Tl2Drive.cs                          # OAuth2, upload resumable 8 MB, TUI quản lý revision
+└── TL1/
+    └── minecraft_tlauncher_java_config.json # Mẫu cấu hình GraalVM cho TLauncher
 ```
 
 ## Yêu cầu
 
-- Windows 10/11
-- PowerShell 5.1+ (hỗ trợ UTF-8)
-- Alacritty terminal (khuyên dùng)
-- Internet (tải TLauncher, GraalVM, versions)
-- Quyền cài đặt (TLauncher installer cần admin nếu UAC bật)
-
-## Công nghệ sử dụng
-
-- **PowerShell** - Điều phối, menu, Python stdout realtime (Process+ReadLine)
-- **Python 3.11.9 embed** - Chạy script (chỉ stdlib, không pip, UTF-8)
-- **AES256** - Giải mã thuần Python (không thư viện ngoài)
-- **Google Drive API** - Upload versions qua refresh_token
-
-## Xử lý lỗi & Tính năng
-
-- Thử lại 3 lần cho mỗi file tải (Download.py)
-- **Repo cache:** Skip download nếu essential files đã tồn tại
-- **Python stdout:** Process+ReadLine polling, PYTHONUNBUFFERED=1
-- **Manager.ps1:** Fix variable reference `${id}:` và `$_`
-- Dự phòng: Nếu GitHub raw 404 -> copy file local
-- File tạm: `%TEMP%\python_embed\`, tùy chọn dọn dẹp trong menu
-- Timeout upload: 300s (sửa 2026-05-08)
-- Keep/Delete: Giữ temp files hoặc xóa tất cả (bao gồm repo)
-
-## Trạng thái (v2.8 - Stable)
-
-- [x] TL1: Tải + Cài đặt + Thiết lập Java (ổn định)
-- [x] TL2: Upload versions lên Drive + Manager (ổn định)
-- [x] Main.ps1: Cache check, Python realtime output (sửa 2026-05-08)
-- [x] Download.py: Xóa logger, chỉ dùng print() (sửa 2026-05-08)
-- [x] Manager.ps1: Fix `${id}:` variable reference (sửa 2026-05-08)
+- Windows 10/11 với PowerShell 5.1+ và .NET Framework 4.x
+- Kết nối Internet và quyền cài đặt khi UAC bật
 
 ## Giấy phép
 
 MIT
-
-❤️ Made by Lynstria – because every millisecond counts.
