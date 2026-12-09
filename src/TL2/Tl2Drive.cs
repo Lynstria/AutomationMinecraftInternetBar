@@ -24,6 +24,7 @@ namespace Amib
             "particular_cache",
             "logs",
             "crash-reports",
+            "natives",
             ".physics_mod_cache",
             "dynamic-resource-pack-cache",
             "dynamic-data-pack-cache"

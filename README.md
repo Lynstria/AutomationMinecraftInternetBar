@@ -28,7 +28,7 @@ Hoặc chạy từ thư mục mã nguồn:
 
 ### TL2 — Nén Optimal & Quản lý Google Drive
 1. **Xác thực bảo mật**: đọc `TL2\nothing.enc` cục bộ hoặc dán chuỗi Base64 (ẩn ký tự nhập kiểu `sudo`), giải mã trong RAM bằng PBKDF2 (300.000 vòng) + AES-256-CBC + HMAC-SHA256, sau đó xác thực OTP 4 số qua Telegram Bot.
-2. **Nén & Upload**: nén `.minecraft\versions\` ở mức `Optimal` bằng thư viện .NET có sẵn, tự động lọc bỏ các thư mục/tệp rác (`simplebackups`, `XaeroWaypoints_BACKUP*`, `particular_cache`, `logs`, `crash-reports`, `.physics_mod_cache`, `dynamic-resource-pack-cache`, `dynamic-data-pack-cache`, `command_history.txt`, `*.md` ở gốc modpack) và giữ nguyên `saves/`, `usercache.json`, `usernamecache.json`. Tệp nén được đẩy lên Google Drive theo từng đoạn 8 MB và tự xóa sau khi hoàn tất.
+2. **Nén & Upload**: nén `.minecraft\versions\` ở mức `Optimal` bằng thư viện .NET có sẵn, tự động lọc bỏ các thư mục/tệp rác (`simplebackups`, `XaeroWaypoints_BACKUP*`, `particular_cache`, `logs`, `crash-reports`, `natives`, `.physics_mod_cache`, `dynamic-resource-pack-cache`, `dynamic-data-pack-cache`, `command_history.txt`, `*.md` ở gốc modpack) và giữ nguyên `saves/`, `usercache.json`, `usernamecache.json`. Tệp nén được đẩy lên Google Drive theo từng đoạn 8 MB và tự xóa sau khi hoàn tất.
 3. **Manager**: liệt kê và chọn xóa các revision cũ trên Google Drive (giữ lại revision cuối cùng).
 
 ## Cấu trúc
